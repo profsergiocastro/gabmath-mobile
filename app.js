@@ -2559,6 +2559,10 @@ function startCardReading() {
     }
 
     setStatus(`Cartão detectado. Estabilizando... ${state.stableCount}/${REQUIRED_STABLE_FRAMES}`);
+    // Incorrect/unstable low-resolution marker candidates must not starve the recovery path.
+    if(state.stableCount<REQUIRED_STABLE_FRAMES && timestamp-startAt>1800){
+      if(tryRecovery(timestamp)==="confirmed")return;
+    }
 
     if (state.stableCount >= REQUIRED_STABLE_FRAMES && timestamp-lastFullAttempt>=450) {
       lastFullAttempt = timestamp;
@@ -5446,7 +5450,10 @@ function distanceRecoveryConsensus(previous,current) {
   if(!previous||!current||current.time-previous.time>4000||current.time<=previous.time||
     current.mediaTime<=previous.mediaTime||current.signature!==previous.signature) return false;
   if(previous.corners.length!==4||current.corners.length!==4) return false;
-  return current.corners.every((p,i)=>Math.hypot(p.x-previous.corners[i].x,p.y-previous.corners[i].y)<=.055);
+  const d=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
+  const span=Math.min(d(previous.corners[0],previous.corners[1]),d(previous.corners[0],previous.corners[3]));
+  const tolerance=Math.max(.009,Math.min(.035,span*.20));
+  return current.corners.every((p,i)=>d(p,previous.corners[i])<=tolerance);
 }
 
 function distanceRecoveryFind(source, cropCanvas, crop, questionCount) {
@@ -5485,7 +5492,8 @@ function createDistanceRecoverySession(video) {
   return {
     attempt(timestamp,questionCount) {
       const mediaTime=Number(video.currentTime);
-      if(timestamp-lastAttempt<850||!Number.isFinite(mediaTime)||mediaTime<=lastMediaTime||
+      if(!Number.isInteger(questionCount)||questionCount<1||questionCount>100||
+        timestamp-lastAttempt<850||!Number.isFinite(mediaTime)||mediaTime<=lastMediaTime||
         video.readyState<2||!video.videoWidth||!video.videoHeight) return {status:"skip"};
       lastAttempt=timestamp; lastMediaTime=mediaTime;
       if(!source){source=document.createElement("canvas");cropCanvas=document.createElement("canvas");}
@@ -5504,7 +5512,9 @@ function createDistanceRecoverySession(video) {
         if(!indices.includes(index)) indices.push(index);
       }
       for(const index of indices) {
-        const result=distanceRecoveryFind(source,cropCanvas,plan[index],questionCount);
+        let result=null;
+        try {result=distanceRecoveryFind(source,cropCanvas,plan[index],questionCount);}
+        catch(error){console.warn("OMR recovery crop",error);}
         if(!result) continue;
         preferred=index;
         const current={signature:distanceRecoverySignature(result),time:timestamp,mediaTime,corners:result.fullCorners};
