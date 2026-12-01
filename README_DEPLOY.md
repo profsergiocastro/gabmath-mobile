@@ -1,33 +1,23 @@
-GabMath Mobile Static
+# GabMath Mobile — publicação e correção
 
-Esta pasta pode ser publicada como site estatico em qualquer hospedagem continua:
-- Netlify
-- GitHub Pages
-- Cloudflare Pages
-- Vercel
+A pasta mobile_web contém a versão estática. Publique somente seus arquivos estáticos em hospedagem HTTPS, como GitHub Pages ou Netlify. Nunca publique o banco SQLite, PDFs de provas, gabaritos, nomes de alunos, resultados ou arquivos de teste.
 
-Arquivos necessarios:
-- `index.html`
-- `app.js`
-- `styles.css`
-- `netlify.toml` (opcional, util no Netlify)
+## Uso
+1. Leia o QR Code da prova. O payload GABMATH1 continua compatível.
+2. Alinhe os quatro quadrados pretos do cartão com o guia verde, ajustado à quantidade de questões.
+3. A câmera detecta os marcadores, corrige a perspectiva, valida a grade impressa e aguarda concordância entre dois quadros válidos.
+4. Se necessário, use **Usar foto do cartão**. O modo diagnóstico permanece disponível.
+5. Confira a imagem e toque nas letras para adicionar/remover marcações antes de confirmar e salvar. Não há salvamento automático.
+6. Exporte os resultados regularmente. Os dados permanecem no armazenamento local do navegador, por origem.
 
-Como funciona:
-- o QR da prova ja carrega os dados minimos da avaliacao
-- a pagina web le o QR
-- a pagina reconstrui localmente o gabarito
-- a correcao funciona sem backend e sem depender do PC ligado
+## OMR atualizado em 30/11/2026
+O leitor calibra as posições das bolhas a partir da geometria vetorial dos PDFs reais do GabMath, usa contraste local e amostras elípticas, valida a grade e combina detecção rápida com recuperação adaptativa/multiescala. O cartão impresso não foi alterado. A captura usa até 1.600 px no maior lado e a detecção em tempo real até 800 px. Cartões curtos têm critério de foco condicionado à evidência da grade. A classificação de branco, múltipla marcação e ambiguidade não é inferida a partir do gabarito.
 
-Limite atual:
-- a leitura automatica das bolhas por foto ainda nao foi implementada
-- nesta etapa, o QR e lido pela camera e as alternativas sao marcadas manualmente no celular
+Validação controlada no Chrome/OpenCV.js 4.9: 36/36 verificações comparativas (7/36 anteriormente), 24/24 cenários de câmera simulada com recuperação e teste de interface por foto, revisão, recálculo e armazenamento local. Foram usados cartões derivados de PDFs reais com marcas simuladas, não folhas preenchidas à mão ou uma câmera física de celular. Validar em Android/iOS antes da publicação definitiva. Os resultados não representam uma taxa universal de precisão.
 
-Publicacao no Netlify:
-1. Entre no Netlify.
-2. Crie um novo site por upload manual ou por repositorio Git.
-3. Use esta pasta `mobile_web` como pasta publicada.
-4. Depois do primeiro deploy, o endereco fica fixo.
+OpenCV.js e jsQR são carregados de CDN; a primeira abertura pode exigir internet. O navegador exige HTTPS ou localhost para acesso à câmera. A correção pelo QR funciona no cliente, sem depender do servidor de provas.
 
-Observacao:
-- para um dominio realmente fixo, a publicacao precisa ficar vinculada a uma conta sua no provedor de hospedagem
-- sem isso, eu consigo gerar apenas links temporarios
+## Publicação e reversão
+A fonte local é mobile_web. Compare com o clone de publicação arquivado em GabMath_Arquivo/publicacao_mobile/_publish_gabmath_mobile. Não faça push/deploy automaticamente. Preserve a mesma origem para manter os resultados locais; exporte-os antes da atualização.
+
+Backup anterior: GabMath_Arquivo/mobile_backups/20261130_232147_antes_OMR/mobile_web. Para reverter, preserve a versão nova e restaure os arquivos do backup verificado. A reversão de código não deve limpar o armazenamento local.

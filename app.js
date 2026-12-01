@@ -21,13 +21,13 @@ const CARD_TARGET = {
   topMarkerY: 180,
   bottomMarkerY: 1010,
 };
-const CARD_PROCESSING_MAX_WIDTH = 960;
+const CARD_PROCESSING_MAX_WIDTH = 1600;
 const PHOTO_PROCESSING_MAX_WIDTH = 2200;
 const PHOTO_PROCESSING_FALLBACK_MAX_WIDTH = 3600;
 const CARD_FRAME_INTERVAL_MS = 200;
 const MIN_FOCUS_SCORE = 120;
 const REQUIRED_STABLE_FRAMES = 3;
-const REALTIME_DETECTION_MAX_WIDTH = 560;
+const REALTIME_DETECTION_MAX_WIDTH = 800;
 const MIN_CARD_RECTANGLE_SCORE = 0.015;
 const GOOD_CARD_RECTANGLE_SCORE = 0.075;
 const MIN_MARKER_FILL_RATIO = 0.62;
@@ -1974,43 +1974,26 @@ function setCameraPanelVisible(visible) {
 }
 
 function drawAnswerGuide() {
-  if (!state.elements?.overlayCanvas || !state.elements?.video) {
-    return;
-  }
-  const width = state.elements.video.clientWidth || state.elements.video.videoWidth || 1;
-  const height = state.elements.video.clientHeight || state.elements.video.videoHeight || 1;
-  state.elements.overlayCanvas.width = width;
-  state.elements.overlayCanvas.height = height;
-  const context = state.elements.overlayCanvas.getContext("2d");
-  context.clearRect(0, 0, width, height);
-
-  // Proporção aproximada do cartão (CARD_TARGET.width / CARD_TARGET.height)
-  const targetAspect = CARD_TARGET.width / CARD_TARGET.height;
-  let boxW = Math.round(width * 0.92);
-  let boxH = Math.round(boxW / Math.max(targetAspect, 0.01));
-  if (boxH > Math.round(height * 0.78)) {
-    boxH = Math.round(height * 0.78);
-    boxW = Math.round(boxH * targetAspect);
-  }
-  const x = Math.round((width - boxW) / 2);
-  const y = Math.round((height - boxH) / 2);
-
-  context.strokeStyle = "rgba(52,199,89,0.92)";
-  context.lineWidth = 4;
-  context.setLineDash([12, 10]);
-  context.strokeRect(x, y, boxW, boxH);
-  context.setLineDash([]);
-
-  // Marcação dos 4 cantos (onde os quadrados pretos devem ficar).
-  const cornerSize = Math.max(18, Math.round(Math.min(boxW, boxH) * 0.08));
-  const inset = Math.max(10, Math.round(cornerSize * 0.25));
-  context.lineWidth = 5;
-  context.strokeStyle = "rgba(52,199,89,0.95)";
-
-  drawCorner(context, x + inset, y + inset, cornerSize, "tl");
-  drawCorner(context, x + boxW - inset, y + inset, cornerSize, "tr");
-  drawCorner(context, x + boxW - inset, y + boxH - inset, cornerSize, "br");
-  drawCorner(context, x + inset, y + boxH - inset, cornerSize, "bl");
+  const video = state.elements?.video, canvas = state.elements?.overlayCanvas;
+  if (!video || !canvas) return;
+  const width = video.clientWidth || video.videoWidth || 1;
+  const height = video.clientHeight || video.videoHeight || 1;
+  if (canvas.width !== width) canvas.width = width;
+  if (canvas.height !== height) canvas.height = height;
+  const ctx = canvas.getContext("2d");
+  ctx.clearRect(0, 0, width, height);
+  const vw = video.videoWidth || width, vh = video.videoHeight || height;
+  const k = Math.min(width / vw, height / vh);
+  const guide = computeAnswerGuideBox(vw, vh);
+  const x = (width - vw*k)/2 + guide.x*k, y = (height-vh*k)/2 + guide.y*k;
+  const w = guide.w*k, h = guide.h*k;
+  ctx.strokeStyle = "rgba(52,199,89,0.92)";
+  ctx.lineWidth = 3;
+  ctx.setLineDash([9,7]); ctx.strokeRect(x,y,w,h); ctx.setLineDash([]);
+  const size = Math.max(10, Math.min(w,h)*0.10);
+  ctx.lineWidth = 4;
+  drawCorner(ctx,x,y,size,"tl"); drawCorner(ctx,x+w,y,size,"tr");
+  drawCorner(ctx,x+w,y+h,size,"br"); drawCorner(ctx,x,y+h,size,"bl");
 }
 
 function drawCorner(context, x, y, size, where) {
@@ -2060,34 +2043,30 @@ function commitQrAndGo(rawValue) {
 }
 
 function tryLoadUrl(url) {
-  return new Promise((resolve, reject) => {
-    if (window.cv && typeof window.cv.Mat === "function") {
-      resolve();
-      return;
-    }
-    const script = document.createElement("script");
-    script.src = url;
-    script.async = true;
-    const timeout = setTimeout(() => {
-      script.onload = null;
-      script.onerror = null;
-      reject(new Error("Timeout"));
-    }, OPENCV_URL_TIMEOUT);
-    script.onload = () => {
-      clearTimeout(timeout);
-      const check = () => {
-        if (window.cv && typeof window.cv.Mat === "function") {
-          resolve();
-        } else {
-          setTimeout(check, 200);
-        }
-      };
-      setTimeout(check, 500);
+  return new Promise((resolve,reject)=>{
+    if(window.cv && typeof window.cv.Mat==="function"){resolve();return;}
+    const script=document.createElement("script");
+    script.src=url;script.async=true;
+    let timer=null,poll=null,done=false;
+    const finish=(error)=>{
+      if(done)return;done=true;
+      clearTimeout(timer);clearTimeout(poll);
+      script.onload=null;script.onerror=null;
+      if(error){script.remove();reject(error);}else resolve();
     };
-    script.onerror = () => {
-      clearTimeout(timeout);
-      reject(new Error("Falha ao baixar"));
+    timer=setTimeout(()=>finish(new Error("Tempo limite para carregar/inicializar OpenCV")),OPENCV_URL_TIMEOUT);
+    const check=()=>{
+      if(done)return;
+      if(window.cv&&typeof window.cv.Mat==="function"){finish();return;}
+      poll=setTimeout(check,200);
     };
+    script.onload=()=>{
+      if(window.cv&&typeof window.cv.then==="function"&&typeof window.cv.Mat!=="function"){
+        try{window.cv.then(module=>{if(!done){window.cv=module;check();}});}catch{}
+      }
+      check();
+    };
+    script.onerror=()=>finish(new Error("Falha ao baixar OpenCV"));
     document.head.appendChild(script);
   });
 }
@@ -2194,13 +2173,20 @@ function renderAnswerGrid() {
     row.appendChild(label);
 
     for (const letter of ["A", "B", "C", "D", "E"]) {
-      const box = document.createElement("div");
+      const box = document.createElement("button");
+      box.type="button";
       box.className = "choice-pill";
       box.dataset.letter = letter;
       box.textContent = letter;
+      box.disabled=true;
+      box.setAttribute("aria-label", "Questão "+question.numero+", alternativa "+letter);
+      box.addEventListener("click",()=>reviewOpticalMark(question.numero,letter));
       row.appendChild(box);
     }
 
+    const labelStatus=document.createElement("span");
+    labelStatus.className="omr-row-status";
+    row.appendChild(labelStatus);
     state.elements.answerGrid.appendChild(row);
   }
 }
@@ -2209,23 +2195,27 @@ function updateRenderedAnswers() {
   for (const row of state.elements.answerGrid.querySelectorAll(".answer-row")) {
     const questionNumber = row.dataset.question;
     const selected = state.answers[String(questionNumber)] || "";
+    const detected=state.lastDetection?.rows?.find(x=>String(x.questionNumber)===questionNumber);
+    const canEdit=Boolean(state.lastDetection && state.workflow==="answerDetected");
+    const marks=detected?.markedLetters || (selected?[selected]:[]);
     for (const pill of row.querySelectorAll(".choice-pill")) {
-      pill.classList.toggle("selected", pill.dataset.letter === selected);
+      const active=marks.includes(pill.dataset.letter);
+      pill.classList.toggle("selected",active);
+      pill.classList.toggle("omr-uncertain",active && ["ambigua","multipla_marcacao"].includes(detected?.status));
+      pill.disabled=!canEdit;
+      pill.setAttribute("aria-pressed",String(active));
     }
+    const label=row.querySelector(".omr-row-status");
+    if(label)label.textContent=detected?.manual?"Revisada":({ambigua:"Revisar",multipla_marcacao:"Múltipla",em_branco:"Em branco"}[detected?.status]||"");
   }
 }
 
 function computeAnswerGuideBox(width, height) {
-  const targetAspect = CARD_TARGET.width / CARD_TARGET.height;
-  let boxW = Math.round(width * 0.92);
-  let boxH = Math.round(boxW / Math.max(targetAspect, 0.01));
-  if (boxH > Math.round(height * 0.78)) {
-    boxH = Math.round(height * 0.78);
-    boxW = Math.round(boxH * targetAspect);
-  }
-  const x = Math.round((width - boxW) / 2);
-  const y = Math.round((height - boxH) / 2);
-  return { x, y, w: boxW, h: boxH };
+  const aspect = expectedMarkerAspect();
+  let w = width * 0.86;
+  let h = w / aspect;
+  if (h > height * 0.80) { h = height * 0.80; w = h * aspect; }
+  return { x: (width - w) / 2, y: (height - h) / 2, w, h };
 }
 
 function pickMarkersNearGuideCorners(markers, width, height) {
@@ -2266,8 +2256,8 @@ function pickMarkersNearGuideCorners(markers, width, height) {
       chosen[bestIndex] = marker;
       continue;
     }
-    const currentScore = Number(current.squareScore || 0) + Math.sqrt(Number(current.area || 0)) * 0.00025;
-    const markerScore = Number(marker.squareScore || 0) + Math.sqrt(Number(marker.area || 0)) * 0.00025;
+    const currentScore = Number(current.squareScore || 0) - 0.65 * distance(current.center, expected[bestIndex]) / Math.max(maxDist,1);
+    const markerScore = Number(marker.squareScore || 0) - 0.65 * bestDistance / Math.max(maxDist,1);
     if (markerScore > currentScore) {
       chosen[bestIndex] = marker;
     }
@@ -2302,7 +2292,7 @@ function detectCardCornersRealtime(videoElement) {
     return null;
   }
 
-  const scale = Math.min(1, REALTIME_DETECTION_MAX_WIDTH / Math.max(videoElement.videoWidth, 1));
+  const scale = Math.min(1, REALTIME_DETECTION_MAX_WIDTH / Math.max(videoElement.videoWidth, videoElement.videoHeight, 1));
   processingCanvas.width = Math.max(1, Math.round(videoElement.videoWidth * scale));
   processingCanvas.height = Math.max(1, Math.round(videoElement.videoHeight * scale));
   const captureContext = processingCanvasContext || processingCanvas.getContext("2d", { willReadFrequently: true });
@@ -2323,7 +2313,7 @@ function detectCardCornersRealtime(videoElement) {
     }
 
     let markers = findMarkersRealtime(thresh, processingCanvas.width, processingCanvas.height);
-    if (markers.length < 4) {
+    if (!selectRealtimeMarkers(markers, processingCanvas.width, processingCanvas.height).ok) {
       cv.adaptiveThreshold(
         blur,
         thresh,
@@ -2343,7 +2333,7 @@ function detectCardCornersRealtime(videoElement) {
       return null;
     }
 
-    const selection = pickMarkersNearGuideCorners(markers, processingCanvas.width, processingCanvas.height);
+    const selection = selectRealtimeMarkers(markers, processingCanvas.width, processingCanvas.height);
     if (!selection.ok || selection.rectScore < MIN_CARD_RECTANGLE_SCORE) {
       return null;
     }
@@ -2380,7 +2370,7 @@ function detectCardAnswersFromCanvasWithCorners(canvasElement, questionCount, co
 
   try {
     cv.cvtColor(src, gray, cv.COLOR_RGBA2GRAY);
-    cv.equalizeHist(gray, gray);
+    // Preserve grayscale photometry; local normalization is done in OMR.
 
     const ordered = orderCorners(corners);
     const validation = validateCornerGeometry(ordered, canvasElement.width, canvasElement.height);
@@ -2399,12 +2389,8 @@ function detectCardAnswersFromCanvasWithCorners(canvasElement, questionCount, co
     const basePreview = new cv.Mat();
     cv.cvtColor(warped, basePreview, cv.COLOR_GRAY2RGBA);
 
-    let reading;
-    try {
-      reading = readAnswersFromWarpedV2(warped, questionCount);
-    } catch {
-      reading = readAnswersFromWarped(warped, questionCount);
-    }
+    const reading = readAnswersFromWarpedV2(warped, questionCount);
+    if (!reading.valid) { warped.delete(); basePreview.delete(); return null; }
 
     const baseImageData = matToImageData(basePreview);
     warped.delete();
@@ -2422,6 +2408,7 @@ function detectCardAnswersFromCanvasWithCorners(canvasElement, questionCount, co
       focusScore,
       diagnostics: {
         rectScore: validation.rectScore ?? null,
+        grid: reading.grid,
         warpValidation: {
           ok: warpValidation.ok,
           avg: warpValidation.avg,
@@ -2477,6 +2464,8 @@ function startCardReading() {
   let warned = false;
   let referenceCorners = null;
   let referenceRect = 0;
+  let priorReading = null;
+  let lastFullAttempt = 0;
 
   const tick = (timestamp) => {
     if (state.workflow !== "answerScanning") {
@@ -2494,8 +2483,10 @@ function startCardReading() {
 
     drawAnswerGuide();
 
-    const found = detectCardCornersRealtime(state.elements.video);
+    let found = null;
+    try { found = detectCardCornersRealtime(state.elements.video); } catch (error) { console.warn("OMR frame",error); }
     if (!found) {
+      priorReading = null;
       referenceCorners = null;
       referenceRect = 0;
       state.stableCount = 0;
@@ -2532,28 +2523,30 @@ function startCardReading() {
 
     setStatus(`Cartão detectado. Estabilizando... ${state.stableCount}/${REQUIRED_STABLE_FRAMES}`);
 
-    if (state.stableCount >= REQUIRED_STABLE_FRAMES) {
+    if (state.stableCount >= REQUIRED_STABLE_FRAMES && timestamp-lastFullAttempt>=450) {
+      lastFullAttempt = timestamp;
       // Captura o melhor frame (mais recente) e roda o pipeline completo UMA vez.
       // Otimiza: reaproveita os cantos detectados no modo tempo real, evitando re-detectar marcadores no frame final.
       const questionCount = state.proof.quantidade_questoes;
       const videoWidth = state.elements.video.videoWidth || 0;
       const videoHeight = state.elements.video.videoHeight || 0;
-      const finalScale = Math.min(1, CARD_PROCESSING_MAX_WIDTH / Math.max(videoWidth, 1));
+      const finalScale = Math.min(1, CARD_PROCESSING_MAX_WIDTH / Math.max(videoWidth, videoHeight, 1));
       captureCanvas.width = Math.max(1, Math.round(videoWidth * finalScale));
       captureCanvas.height = Math.max(1, Math.round(videoHeight * finalScale));
       const finalContext = captureCanvasContext || captureCanvas.getContext("2d", { willReadFrequently: true });
       finalContext.drawImage(state.elements.video, 0, 0, captureCanvas.width, captureCanvas.height);
 
       const cornerFactor = captureCanvas.width / Math.max(1, processingCanvas.width);
-      const scaledCorners = scaleCorners(found.corners, cornerFactor);
+      const scaledCorners = found.corners.map(p=>({x:p.x*cornerFactor,y:p.y*captureCanvas.height/Math.max(1,processingCanvas.height)}));
 
-      let detection = detectCardAnswersFromCanvasWithCorners(captureCanvas, questionCount, scaledCorners);
-      if (!detection) {
-        // Fallback: tenta a rotina antiga (redetecta marcadores) se o reaproveitamento falhar.
-        detection = detectCardAnswers(state.elements.video, questionCount);
+      let detection = null;
+      try { detection = detectCardAnswersFromCanvasWithCorners(captureCanvas, questionCount, scaledCorners); } catch (error) { console.warn("OMR warp",error); }
+      if (!detection || !isUsableFocus(detection.focusScore, detection.diagnostics?.grid, questionCount)) {
+        try { const retry = detectCardAnswersFromCanvas(captureCanvas,questionCount); detection = retry?.ok === true ? retry : null; } catch (error) { console.warn("OMR fallback",error); }
       }
 
       if (!detection) {
+        priorReading = null;
         state.stableCount = 0;
         referenceCorners = null;
         referenceRect = 0;
@@ -2567,7 +2560,8 @@ function startCardReading() {
       updateRenderedAnswers();
       drawAlignedPreview(detection.baseImageData);
 
-      if (detection.focusScore < MIN_FOCUS_SCORE) {
+      if (!isUsableFocus(detection.focusScore, detection.diagnostics?.grid, questionCount)) {
+        priorReading = null;
         state.stableCount = 0;
         referenceCorners = null;
         referenceRect = 0;
@@ -2576,6 +2570,14 @@ function startCardReading() {
         return;
       }
 
+      // Confirm two independent valid frames; never use the answer key to infer a mark.
+      const signature = detection.rows.map(row => row.status+":"+row.markedIndices.join(",")).join("|");
+      if (!priorReading || priorReading.signature !== signature || timestamp-priorReading.time>2500) {
+        priorReading = {signature,time:timestamp};
+        setStatus("Grade encontrada. Confirmando as marcações em outro quadro...");
+        state.cardTimer = requestAnimationFrame(tick);
+        return;
+      }
       // Para a leitura, mas mantém a câmera aberta para agilizar a próxima correção.
       stopLoops();
       clearOverlay();
@@ -2710,6 +2712,15 @@ function wireCardButtons() {
     state.elements.disableCameraButton.addEventListener("click", disableAnswerCamera);
   }
 
+  const photoFallback=document.getElementById("photo-fallback");
+  if(photoFallback && !photoFallback.dataset.wired){
+    photoFallback.dataset.wired="1";
+    photoFallback.addEventListener("click",()=>{
+      stopAnswerReading();
+      stopAnswerCamera();
+      openCardPhotoPicker();
+    });
+  }
   // Compatibilidade com card.html antigo (se existir).
   if (state.elements.startScanButton && state.elements.stopScanButton && state.elements.startCardScanButton) {
     if (!state.elements.startScanButton.dataset.wired) {
@@ -2728,95 +2739,13 @@ function wireCardButtons() {
 }
 
 function detectCardAnswers(videoElement, questionCount) {
-  if (videoElement.videoWidth < 100 || videoElement.videoHeight < 100) {
-    return null;
-  }
-
-  const scale = Math.min(1, CARD_PROCESSING_MAX_WIDTH / Math.max(videoElement.videoWidth, 1));
-  processingCanvas.width = Math.max(1, Math.round(videoElement.videoWidth * scale));
-  processingCanvas.height = Math.max(1, Math.round(videoElement.videoHeight * scale));
-  const captureContext = processingCanvasContext || processingCanvas.getContext("2d", { willReadFrequently: true });
-  captureContext.drawImage(videoElement, 0, 0, processingCanvas.width, processingCanvas.height);
-
-  const src = cv.imread(processingCanvas);
-  const gray = new cv.Mat();
-  const blur = new cv.Mat();
-  const thresh = new cv.Mat();
-
-  try {
-    cv.cvtColor(src, gray, cv.COLOR_RGBA2GRAY);
-    cv.equalizeHist(gray, gray);
-    cv.GaussianBlur(gray, blur, new cv.Size(5, 5), 0, 0, cv.BORDER_DEFAULT);
-    cv.threshold(blur, thresh, 0, 255, cv.THRESH_BINARY_INV + cv.THRESH_OTSU);
-    if (state.opencvKernel) {
-      cv.morphologyEx(thresh, thresh, cv.MORPH_CLOSE, state.opencvKernel);
-    }
-    let markers = findMarkersV2(thresh, processingCanvas.width, processingCanvas.height);
-    if (markers.length < 4) {
-      // Fallback para o algoritmo anterior.
-      markers = findMarkers(thresh, processingCanvas.width, processingCanvas.height);
-    }
-
-    if (markers.length < 4) {
-      // Fallback: adaptativo costuma funcionar melhor com sombras/reflexo.
-      cv.adaptiveThreshold(
-        blur,
-        thresh,
-        255,
-        cv.ADAPTIVE_THRESH_GAUSSIAN_C,
-        cv.THRESH_BINARY_INV,
-        31,
-        7,
-      );
-      if (state.opencvKernel) {
-        cv.morphologyEx(thresh, thresh, cv.MORPH_CLOSE, state.opencvKernel);
-      }
-      markers = findMarkersV2(thresh, processingCanvas.width, processingCanvas.height);
-      if (markers.length < 4) {
-        markers = findMarkers(thresh, processingCanvas.width, processingCanvas.height);
-      }
-      if (markers.length < 4) {
-        return null;
-      }
-    }
-
-    const corners = orderCorners(markers.slice(0, 4).map((marker) => marker.center));
-    if (rectangleScore(corners, processingCanvas.width, processingCanvas.height) < MIN_CARD_RECTANGLE_SCORE) {
-      return null;
-    }
-    const warped = perspectiveWarp(gray, corners);
-    const focusScore = measureFocus(warped);
-    const basePreview = new cv.Mat();
-    cv.cvtColor(warped, basePreview, cv.COLOR_GRAY2RGBA);
-
-    let reading;
-    try {
-      reading = readAnswersFromWarpedV2(warped, questionCount);
-    } catch {
-      reading = readAnswersFromWarped(warped, questionCount);
-    }
-    const baseImageData = matToImageData(basePreview);
-
-    warped.delete();
-    basePreview.delete();
-
-    if (state.debug) {
-      drawGridOverlay(baseImageData, reading.rows);
-    }
-
-    return {
-      corners,
-      answers: reading.answers,
-      rows: reading.rows,
-      baseImageData,
-      focusScore,
-    };
-  } finally {
-    src.delete();
-    gray.delete();
-    blur.delete();
-    thresh.delete();
-  }
+  if (videoElement.videoWidth < 100 || videoElement.videoHeight < 100) return null;
+  const scale = Math.min(1, CARD_PROCESSING_MAX_WIDTH / Math.max(videoElement.videoWidth, videoElement.videoHeight, 1));
+  processingCanvas.width = Math.max(1, Math.round(videoElement.videoWidth*scale));
+  processingCanvas.height = Math.max(1, Math.round(videoElement.videoHeight*scale));
+  processingCanvasContext.drawImage(videoElement,0,0,processingCanvas.width,processingCanvas.height);
+  const result = detectCardAnswersFromCanvas(processingCanvas, questionCount);
+  return result?.ok === true ? result : null;
 }
 
 function detectCardAnswersFromCanvas(canvasElement, questionCount) {
@@ -2831,7 +2760,20 @@ function detectCardAnswersFromCanvas(canvasElement, questionCount) {
 
   try {
     cv.cvtColor(src, gray, cv.COLOR_RGBA2GRAY);
-    cv.equalizeHist(gray, gray);
+    // Preserve grayscale photometry; local normalization is done in OMR.
+    // Fast path; expensive multiscale only if geometry/grid fail.
+    cv.GaussianBlur(gray,blur,new cv.Size(3,3),0,0,cv.BORDER_DEFAULT);
+    for (const adaptive of [false,true]) {
+      if(adaptive) cv.adaptiveThreshold(blur,thresh,255,cv.ADAPTIVE_THRESH_GAUSSIAN_C,cv.THRESH_BINARY_INV,31,7);
+      else cv.threshold(blur,thresh,0,255,cv.THRESH_BINARY_INV+cv.THRESH_OTSU);
+      if(state.opencvKernel) cv.morphologyEx(thresh,thresh,cv.MORPH_CLOSE,state.opencvKernel);
+      const candidates=findMarkersRealtime(thresh,canvasElement.width,canvasElement.height);
+      const quick=pickCornerMarkers(candidates,canvasElement.width,canvasElement.height);
+      if(quick.ok) {
+        const found=detectCardAnswersFromCanvasWithCorners(canvasElement,questionCount,quick.corners);
+        if(found && isUsableFocus(found.focusScore,found.diagnostics?.grid,questionCount)) return {...found,ok:true,inputSize:{width:canvasElement.width,height:canvasElement.height}};
+      }
+    }
     // Multiescala: procura marcadores em vários tamanhos para tolerar distância.
     let markers = [];
     const illuminationNormalized = normalizeIllumination(gray);
@@ -2931,19 +2873,17 @@ function detectCardAnswersFromCanvas(canvasElement, questionCount) {
   }
 
   const focusScore = measureFocus(warped);
-  if (focusScore < MIN_FOCUS_SCORE * 0.65) {
-    warped.delete();
-    return { ok: false, reason: "blur" };
-  }
-
   const basePreview = new cv.Mat();
   cv.cvtColor(warped, basePreview, cv.COLOR_GRAY2RGBA);
 
-  let reading;
-  try {
-    reading = readAnswersFromWarpedV2(warped, questionCount);
-  } catch {
-    reading = readAnswersFromWarped(warped, questionCount);
+  const reading = readAnswersFromWarpedV2(warped, questionCount);
+  if (!reading.valid) {
+    warped.delete(); basePreview.delete();
+    return { ok: false, reason: "grid_invalid", diagnostics: { ...selection, grid: reading.grid } };
+  }
+  if (!isUsableFocus(focusScore, reading.grid, questionCount)) {
+    warped.delete(); basePreview.delete();
+    return { ok:false, reason:"blur", diagnostics:{focusScore, grid:reading.grid} };
   }
 
     const baseImageData = matToImageData(basePreview);
@@ -2965,6 +2905,7 @@ function detectCardAnswersFromCanvas(canvasElement, questionCount) {
     diagnostics: {
       confidence: selection.confidence,
       rectScore: selection.rectScore ?? null,
+      grid: reading.grid,
       warpValidation: {
         ok: warpValidation.ok,
         avg: warpValidation.avg,
@@ -3650,7 +3591,7 @@ function collectMarkerCandidatesFast(contours, width, height) {
   });
 
   const unique = [];
-  const dedupeDistance = Math.max(12, Math.round(minDim * 0.028));
+  const dedupeDistance = Math.max(5, Math.round(minDim * 0.012));
   for (const candidate of candidates) {
     const duplicate = unique.some((item) => distance(item.center, candidate.center) < dedupeDistance);
     if (!duplicate) {
@@ -3677,8 +3618,8 @@ function rectangleScore(points, frameWidth, frameHeight) {
 
   // Penaliza quadriláteros com proporção muito diferente do cartão.
   const quadAspect = ((widthTop + widthBottom) / 2) / Math.max((heightLeft + heightRight) / 2, 1);
-  const aspectError = Math.abs(quadAspect - MARKER_RECT_ASPECT) / Math.max(MARKER_RECT_ASPECT, 1e-6);
-  const aspectScore = clamp(1 - aspectError, 0, 1);
+  const targetAspect = expectedMarkerAspect();
+  const aspectScore = Math.exp(-1.5 * Math.abs(Math.log(Math.max(quadAspect,0.01) / targetAspect)));
 
   return normalizedArea * widthBalance * heightBalance * (0.35 + (aspectScore * 0.65));
 }
@@ -3810,7 +3751,12 @@ function pickCornerMarkers(candidates, width, height) {
           }
 
           const qualityAvg = combo.reduce((sum, item) => sum + item.quality, 0) / 4;
-          const score = validation.rectScore * (1 + (qualityAvg * 1.25));
+          const [tl,tr,br,bl] = ordered;
+          const span = (distance(tl,tr)+distance(bl,br))/2;
+          const side = areas.length ? areas.reduce((sum,a)=>sum+Math.sqrt(a),0)/areas.length : 0;
+          const ratio = side/Math.max(span,1);
+          const sizeFit = Math.exp(-1.3*Math.abs(Math.log(Math.max(ratio,0.002)/0.055)));
+          const score = validation.rectScore * (0.4+qualityAvg) * (0.30+0.70*sizeFit);
           if (!best || score > best.score) {
             best = {
               score,
@@ -4087,70 +4033,37 @@ function readAnswersFromWarped(warpedGray, questionCount, bounds) {
 }
 
 function readAnswersFromWarpedV2(warpedGray, questionCount, bounds) {
-  const answers = {};
-  const rows = [];
-
-  const leftX = Number(bounds?.leftX ?? CARD_TARGET.leftMarkerX);
-  const rightX = Number(bounds?.rightX ?? CARD_TARGET.rightMarkerX);
-  const topY = Number(bounds?.topY ?? CARD_TARGET.topMarkerY);
-  const bottomY = Number(bounds?.bottomY ?? CARD_TARGET.bottomMarkerY);
-
-  const stepX = (rightX - leftX) / 6;
-  const stepY = (bottomY - topY) / (questionCount + 1);
-  const bubbleRadius = Math.min(stepX, stepY) * 0.34;
-  const roiRadius = bubbleRadius * 0.62;
-  const roiSize = Math.max(22, Math.round(roiRadius * 2.9));
-
-  const innerMask = new cv.Mat.zeros(roiSize, roiSize, cv.CV_8UC1);
-  const ringMask = new cv.Mat.zeros(roiSize, roiSize, cv.CV_8UC1);
-  const center = new cv.Point(Math.floor(roiSize / 2), Math.floor(roiSize / 2));
-  const innerR = Math.max(4, Math.round(roiRadius * 0.9));
-  const outerR = Math.max(innerR + 2, Math.round(roiRadius * 1.25));
-  cv.circle(innerMask, center, innerR, new cv.Scalar(255), -1);
-  cv.circle(ringMask, center, outerR, new cv.Scalar(255), -1);
-  cv.circle(ringMask, center, innerR + 1, new cv.Scalar(0), -1);
-
-  try {
-    for (let questionIndex = 1; questionIndex <= questionCount; questionIndex += 1) {
-      const centerY = topY + (stepY * questionIndex);
-      const centers = [];
-      const scores = [];
-
-      for (let optionIndex = 1; optionIndex <= 5; optionIndex += 1) {
-        const centerX = leftX + (stepX * optionIndex);
-        centers.push({ x: centerX, y: centerY });
-        scores.push(sampleBubbleContrastScore(warpedGray, centerX, centerY, roiSize, innerMask, ringMask));
-      }
-
-      const classification = classifyBubbleScores(scores);
-      const { markedIndices, selectedIndex, confidence, adaptiveThreshold, status } = classification;
-      const letter = status === "respondida" && selectedIndex >= 0
-        ? ["A", "B", "C", "D", "E"][selectedIndex]
-        : "";
-      if (letter) {
-        answers[String(questionIndex)] = letter;
-      }
-      const markedLetters = markedIndices.map((index) => ["A", "B", "C", "D", "E"][index] || "?");
-
-      rows.push({
-        questionNumber: questionIndex,
-        centers,
-        scores,
-        markedIndices,
-        markedLetters,
-        selectedIndex,
-        bubbleRadius,
-        confidence,
-        adaptiveThreshold,
-        status,
-      });
+  const n = Number(questionCount);
+  const answers = {}, rows = [];
+  if (!Number.isInteger(n) || n < 1 || n > 100 || !warpedGray.data) return { answers, rows, valid:false };
+  const geom = printedGridGeometry(n, bounds);
+  let outlineSum = 0, outlineCount = 0, reversedSum = 0;
+  for (let row = 0; row < n; row++) {
+    const centers = [], scores = [];
+    for (let col = 0; col < 5; col++) {
+      const x = geom.left + (21.116+22.907*col)*geom.sx;
+      const y = geom.top + (19.802+17.443*row)*geom.sy;
+      centers.push({x,y});
+      const metric = samplePrintedBubble(warpedGray, x,y,geom.rx,geom.ry);
+      const reversed = samplePrintedBubble(warpedGray, x,geom.top+geom.bottom-y,geom.rx,geom.ry);
+      scores.push(metric.score);
+      outlineSum += metric.outline;
+      reversedSum += reversed.outline;
+      if (metric.outline >= 0.065) outlineCount++;
     }
-  } finally {
-    innerMask.delete();
-    ringMask.delete();
+    const classification = classifyBubbleScores(scores);
+    const {status,markedIndices,selectedIndex,confidence,adaptiveThreshold} = classification;
+    if(status==="respondida") answers[String(row+1)]="ABCDE"[selectedIndex];
+    rows.push({questionNumber:row+1,centers,scores,markedIndices,markedLetters:markedIndices.map(i=>"ABCDE"[i]),selectedIndex,
+      bubbleRadius:Math.min(geom.rx,geom.ry),confidence,adaptiveThreshold,status});
   }
-
-  return { answers, rows };
+  const total = n*5;
+  const grid={outlineMean:outlineSum/total, outlineCoverage:outlineCount/total, reverseMean:reversedSum/total};
+  // An apparent rectangle is not enough: the expected printed rings must be present.
+  // Reject upside-down cards rather than silently reverse rows/options.
+  const valid = grid.outlineMean >= 0.055 && grid.outlineCoverage >= 0.40
+    && grid.reverseMean <= grid.outlineMean*1.13+0.012;
+  return {answers,rows,valid,grid};
 }
 
 function clamp(value, min, max) {
@@ -4176,54 +4089,20 @@ function sampleBubbleContrastScore(grayMat, centerX, centerY, roiSize, innerMask
 }
 
 function classifyBubbleScores(scores) {
-  const sorted = scores
-    .map((score, index) => ({ score, index }))
-    .sort((a, b) => b.score - a.score);
-
-  const best = sorted[0] || { score: 0, index: -1 };
-  const second = sorted[1] || { score: 0, index: -1 };
-
-  const mean = scores.reduce((sum, value) => sum + value, 0) / Math.max(scores.length, 1);
-  const variance = scores.reduce((sum, value) => sum + ((value - mean) ** 2), 0) / Math.max(scores.length, 1);
-  const std = Math.sqrt(variance);
-
-  const adaptiveThreshold = Math.max(BUBBLE_CONTRAST_MIN, mean + (std * 0.75));
-  const markedIndices = scores
-    .map((score, index) => ({ score, index }))
-    .filter((item) => item.score >= adaptiveThreshold)
-    .map((item) => item.index);
-
-  // Regras pedagógicas: nunca "forçar" resposta.
-  if (markedIndices.length === 0) {
-    return { status: "em_branco", markedIndices: [], selectedIndex: -1, confidence: 0, adaptiveThreshold };
-  }
-
-  // Se mais de uma alternativa passou do limiar, é múltipla marcação (errada).
-  if (markedIndices.length >= 2) {
-    const confidence = clamp(best.score - second.score, 0, 1);
-    return { status: "multipla_marcacao", markedIndices, selectedIndex: -1, confidence, adaptiveThreshold };
-  }
-
-  // Apenas uma acima do limiar: ainda pode ser ambígua se muito próxima da segunda.
-  const relativeAmbiguous = second.score >= best.score * BUBBLE_AMBIGUOUS_RELATIVE;
-  const gapAmbiguous = (best.score - second.score) <= BUBBLE_AMBIGUOUS_GAP;
-  if (relativeAmbiguous || gapAmbiguous) {
-    return {
-      status: "ambigua",
-      markedIndices: [best.index, second.index].filter((value) => value >= 0),
-      selectedIndex: -1,
-      confidence: clamp(best.score - second.score, 0, 1),
-      adaptiveThreshold,
-    };
-  }
-
-  return {
-    status: "respondida",
-    markedIndices: [best.index],
-    selectedIndex: best.index,
-    confidence: clamp(best.score - second.score, 0, 1),
-    adaptiveThreshold,
-  };
+  const sorted = scores.map((score,index)=>({score,index})).sort((a,b)=>b.score-a.score);
+  const best=sorted[0], second=sorted[1], baseline=sorted[3].score;
+  const threshold=Math.max(0.105,baseline+0.07);
+  const gap=best.score-second.score;
+  const result=(status,markedIndices,selectedIndex=-1)=>({status,markedIndices,selectedIndex,confidence:Math.max(0,gap),adaptiveThreshold:threshold});
+  if(best.score<0.065) return result("em_branco",[]);
+  if (sorted.filter(x=>x.score>=0.20).length>=2) return result("multipla_marcacao",sorted.filter(x=>x.score>=0.20).map(x=>x.index));
+  if(best.score<threshold) return result("ambigua",[best.index]);
+  // Multiple strong marks are not a blank, even if all five are filled.
+  const strong=sorted.filter(x=>x.score>=Math.max(0.16, best.score*0.57));
+  if(strong.length>1) return result("multipla_marcacao",strong.map(x=>x.index));
+  if(second.score>=0.095 && (gap<0.065 || second.score>=best.score*0.72))
+    return result("ambigua",[best.index,second.index]);
+  return result("respondida",[best.index],best.index);
 }
 
 function drawGridOverlay(baseImageData, rows) {
@@ -4293,23 +4172,17 @@ function answersSignature(answers, questionCount) {
 }
 
 function drawOverlay(corners) {
-  // Importante: não limpar nem redimensionar aqui.
-  // O guia verde (drawAnswerGuide) já limpa e desenha o overlay a cada tick.
-  const width = state.elements.overlayCanvas.width || state.elements.video.clientWidth || state.elements.video.videoWidth || 1;
-  const height = state.elements.overlayCanvas.height || state.elements.video.clientHeight || state.elements.video.videoHeight || 1;
-  const context = state.elements.overlayCanvas.getContext("2d");
-
-  const scaleX = width / state.elements.video.videoWidth;
-  const scaleY = height / state.elements.video.videoHeight;
-  context.strokeStyle = "#34c759";
-  context.lineWidth = 4;
-  context.beginPath();
-  context.moveTo(corners[0].x * scaleX, corners[0].y * scaleY);
-  context.lineTo(corners[1].x * scaleX, corners[1].y * scaleY);
-  context.lineTo(corners[2].x * scaleX, corners[2].y * scaleY);
-  context.lineTo(corners[3].x * scaleX, corners[3].y * scaleY);
-  context.closePath();
-  context.stroke();
+  const video = state.elements?.video, canvas = state.elements?.overlayCanvas;
+  if (!video || !canvas || corners.length !== 4) return;
+  const ctx = canvas.getContext("2d");
+  const vw = video.videoWidth, vh = video.videoHeight;
+  if (!vw || !vh || !processingCanvas.width || !processingCanvas.height) return;
+  const k = Math.min(canvas.width/vw, canvas.height/vh);
+  const dx = (canvas.width-vw*k)/2, dy = (canvas.height-vh*k)/2;
+  const sx = vw*k/processingCanvas.width, sy = vh*k/processingCanvas.height;
+  ctx.strokeStyle = "#34c759"; ctx.lineWidth = 4; ctx.beginPath();
+  corners.forEach((p,i) => i ? ctx.lineTo(dx+p.x*sx,dy+p.y*sy) : ctx.moveTo(dx+p.x*sx,dy+p.y*sy));
+  ctx.closePath(); ctx.stroke();
 }
 
 function clearOverlay() {
@@ -4408,6 +4281,7 @@ function correctProof() {
     <div><strong>Em branco:</strong> ${result.brancos}</div>
     <div><strong>Múltiplas:</strong> ${result.multiplas}</div>
     <div><strong>Ambíguas:</strong> ${result.ambiguas}</div>
+    <div><strong>Revisão:</strong> confira a imagem e toque nas letras acima para corrigir marcações lidas. Toque novamente para desmarcar. Nenhuma resposta é salva antes da confirmação.</div>
     <div><strong>Legenda:</strong> verde = correta, vermelho = errada.</div>
   `;
 
@@ -4506,6 +4380,8 @@ function handleCardDetectionFailure(detection) {
       "error",
       "Os marcadores foram detectados, mas a correção de perspectiva não ficou confiável. Certifique-se de que os 4 quadradinhos estejam bem visíveis e tire uma nova foto com boa iluminação.",
     );
+  } else if (reason === "grid_invalid") {
+    setWorkflowState("error", "Os marcadores foram encontrados, mas a grade de bolhas não corresponde à prova. Confira a quantidade de questões, a orientação e o enquadramento.");
   } else if (reason === "bad_geometry") {
     setWorkflowState(
       "error",
@@ -4609,7 +4485,7 @@ async function processPhotoFromFile(file) {
 
     const shouldRetryHigherRes = (result) => {
       const reason = result?.reason || "unknown";
-      return reason === "markers_not_found" || reason === "low_confidence" || reason === "bad_geometry" || reason === "warp_invalid";
+      return reason === "markers_not_found" || reason === "low_confidence" || reason === "bad_geometry" || reason === "warp_invalid" || reason === "grid_invalid";
     };
 
     try {
@@ -4714,6 +4590,7 @@ function confirmReading() {
       proof: state.proof,
       result: state.lastResult,
     });
+    if(state.elements?.confirmReadingButton)state.elements.confirmReadingButton.disabled=true;
   } catch (error) {
     setStatus(error?.message || String(error));
     showConfirmMessage(error?.message || String(error), { error: true });
@@ -5324,7 +5201,13 @@ function updateCardControls() {
 
   const scanning = state.workflow === "answerScanning";
   const done = state.workflow === "answerDetected";
+  if(state.elements?.answerGrid)updateRenderedAnswers();
   const diagnostic = state.cardCaptureMode === "diagnosticPhoto";
+  const photoFallback=document.getElementById("photo-fallback");
+  if(photoFallback){
+    photoFallback.disabled=!state.opencvReady;
+    photoFallback.classList.toggle("hidden",done||diagnostic);
+  }
 
   // Modo padrão: preview em tempo real. Diagnóstico: captura por foto (câmera nativa).
   setCameraPanelVisible(!diagnostic && scanning);
@@ -5411,4 +5294,73 @@ function getQueryFlag(name) {
   } catch {
     return false;
   }
+}
+
+
+// OMR calibration based on vector geometry from GabMath's printed answer cards.
+function printedGridGeometry(n, bounds) {
+  const left=Number(bounds?.leftX??CARD_TARGET.leftMarkerX), right=Number(bounds?.rightX??CARD_TARGET.rightMarkerX);
+  const top=Number(bounds?.topY??CARD_TARGET.topMarkerY), bottom=Number(bounds?.bottomY??CARD_TARGET.bottomMarkerY);
+  const sx=(right-left)/133.858, sy=(bottom-top)/(15.776+17.443*n);
+  return {left,right,top,bottom,sx,sy,rx:5.102*sx,ry:5.102*sy};
+}
+function expectedMarkerAspect() {
+  const n=Number(state.proof?.quantidade_questoes);
+  return Number.isInteger(n)&&n>0 ? 133.858/(15.776+17.443*n) : MARKER_RECT_ASPECT;
+}
+function selectRealtimeMarkers(markers,w,h) {
+  const guided=pickMarkersNearGuideCorners(markers,w,h);
+  if(guided.ok) {
+    const [tl,tr,br,bl]=guided.corners;
+    const ratio=(distance(tl,tr)+distance(bl,br))/Math.max(1,distance(tl,bl)+distance(tr,br));
+    if(Math.abs(Math.log(ratio/expectedMarkerAspect()))<0.55) return guided;
+  }
+  return pickCornerMarkers(markers,w,h);
+}
+// Estimate ink relative to nearby paper, using an elliptical sampling region
+// matching the anisotropic perspective normalization. No global darkness term.
+function samplePrintedBubble(mat,cx,cy,rx,ry) {
+  const data=mat.data, w=mat.cols, h=mat.rows;
+  if(rx<2||ry<2) return {score:0,outline:0};
+  let inner=0,ni=0,ring=0,nr=0,paper=0,np=0;
+  const inside=[];
+  const stride=Math.max(1,Math.floor(Math.min(rx,ry)/12));
+  for(let y=Math.max(0,Math.floor(cy-1.56*ry));y<=Math.min(h-1,Math.ceil(cy+1.56*ry));y+=stride) {
+    for(let x=Math.max(0,Math.floor(cx-1.56*rx));x<=Math.min(w-1,Math.ceil(cx+1.56*rx));x+=stride) {
+      const r=((x-cx)/rx)**2+((y-cy)/ry)**2;
+      const v=data[y*w+x];
+      if(r<=0.68**2) {inner+=v;ni++;inside.push(v);}
+      else if(r>=0.90**2&&r<=1.10**2) {ring+=v;nr++;}
+      else if(r>=1.28**2&&r<=1.56**2) {paper+=v;np++;}
+    }
+  }
+  if(!ni||!nr||!np) return {score:0,outline:0};
+  const bg=Math.max(20,paper/np), center=inner/ni;
+  const darkness=clamp((bg-center)/bg,0,1);
+  const fraction=inside.filter(v=>v<bg*0.72).length/ni;
+  const outline=clamp((bg-ring/nr)/bg,0,1);
+  return {score:clamp(darkness*0.70+fraction*0.30,0,1),outline};
+}
+
+function isUsableFocus(score,grid,n) {
+  if(!Number.isFinite(score))return false;
+  if(score>=MIN_FOCUS_SCORE*0.65)return true;
+  return n<=4 && score>=24 && grid?.outlineMean>=0.15 && grid?.outlineCoverage>=0.85;
+}
+
+function reviewOpticalMark(number,letter) {
+  if(state.workflow!=="answerDetected"||!state.lastDetection||!state.proof)return;
+  const row=state.lastDetection.rows.find(x=>Number(x.questionNumber)===Number(number));
+  if(!row)return;
+  const marks=new Set(row.markedLetters||[]);
+  if(marks.has(letter))marks.delete(letter);else marks.add(letter);
+  const ordered=Array.from(marks).sort();
+  row.markedLetters=ordered;
+  row.markedIndices=ordered.map(x=>"ABCDE".indexOf(x));
+  row.selectedIndex=ordered.length===1?row.markedIndices[0]:-1;
+  row.status=ordered.length===0?"em_branco":ordered.length===1?"respondida":"multipla_marcacao";
+  row.manual=true;
+  if(ordered.length===1)state.answers[String(number)]=ordered[0];else delete state.answers[String(number)];
+  updateRenderedAnswers();
+  correctProof();
 }
