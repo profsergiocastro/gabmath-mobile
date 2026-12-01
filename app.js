@@ -2457,7 +2457,7 @@ function startCardReading() {
   clearOverlay();
   stopLoops();
 
-  setStatus("Alinhe os 4 quadradinhos pretos nos cantos do retângulo verde. Aguarde a captura automática.");
+  setStatus("Centralize os quatro quadrados pretos; o guia é apenas uma referência. Aguarde a captura automática.");
 
   let lastTimestamp = 0;
   const startAt = performance.now();
@@ -2466,6 +2466,34 @@ function startCardReading() {
   let referenceRect = 0;
   let priorReading = null;
   let lastFullAttempt = 0;
+  const distanceRecovery=createDistanceRecoverySession(state.elements.video);
+  const tryRecovery=(timestamp)=>{
+    let recovery;
+    try { recovery=distanceRecovery.attempt(timestamp,Number(state.proof.quantidade_questoes)); }
+    catch(error){ distanceRecovery.reset(); console.warn("OMR distance recovery",error); return false; }
+    if(recovery.status==="pending" || recovery.status==="confirmed"){
+      showDistanceRecoveryOverlay(recovery.result);
+      if(recovery.status==="pending"){
+        setStatus("Cartão encontrado em distância alternativa. Mantenha o celular parado para confirmar.");
+        return "pending";
+      }
+      const detection=recovery.result;
+      state.lastDetection=detection;
+      state.answers={...detection.answers};
+      updateRenderedAnswers();
+      stopLoops();
+      clearOverlay();
+      drawAlignedPreview(detection.baseImageData);
+      setCameraPanelVisible(false);
+      try {state.elements.video?.pause?.();}catch{}
+      distanceRecovery.dispose();
+      correctProof();
+      setWorkflowState("answerDetected");
+      updateCardControls();
+      return "confirmed";
+    }
+    return false;
+  };
 
   const tick = (timestamp) => {
     if (state.workflow !== "answerScanning") {
@@ -2486,6 +2514,15 @@ function startCardReading() {
     let found = null;
     try { found = detectCardCornersRealtime(state.elements.video); } catch (error) { console.warn("OMR frame",error); }
     if (!found) {
+      // A distant card can fail the downsampled marker/area gate before it
+      // ever reaches the old final reader. Recover independently.
+      const recovered=tryRecovery(timestamp);
+      if(recovered==="confirmed") return;
+      if(recovered==="pending"){
+        priorReading=null; referenceCorners=null; referenceRect=0; state.stableCount=0;
+        state.cardTimer=requestAnimationFrame(tick);
+        return;
+      }
       priorReading = null;
       referenceCorners = null;
       referenceRect = 0;
@@ -2494,7 +2531,7 @@ function startCardReading() {
         warned = true;
         setStatus("Não foi possível estabilizar a leitura. Tente o modo diagnóstico (por foto).");
       } else {
-        setStatus("Procurando os 4 marcadores... mantenha o cartão inteiro visível e bem iluminado.");
+        setStatus("Buscando os quatro marcadores em diferentes escalas. Mantenha o cartão inteiro visível e bem iluminado.");
       }
       state.cardTimer = requestAnimationFrame(tick);
       return;
@@ -2550,7 +2587,10 @@ function startCardReading() {
         state.stableCount = 0;
         referenceCorners = null;
         referenceRect = 0;
-        setStatus("Falha ao ler o cartão. Ajuste o enquadramento e tente novamente.");
+        const recovered=tryRecovery(timestamp);
+        if(recovered==="confirmed") return;
+        if(recovered!=="pending")setStatus("Grade não confirmada. Centralize os quatro marcadores; a busca em outras escalas continua.");
+
         state.cardTimer = requestAnimationFrame(tick);
         return;
       }
@@ -2565,7 +2605,9 @@ function startCardReading() {
         state.stableCount = 0;
         referenceCorners = null;
         referenceRect = 0;
-        setStatus("Imagem ainda sem nitidez suficiente. Afaste um pouco o celular e estabilize.");
+        const recovered=tryRecovery(timestamp);
+        if(recovered==="confirmed") return;
+        if(recovered!=="pending")setStatus("Nitidez insuficiente. Mantenha o celular firme e ajuste a distância até que as bolhas fiquem visíveis.");
         state.cardTimer = requestAnimationFrame(tick);
         return;
       }
@@ -2579,6 +2621,7 @@ function startCardReading() {
         return;
       }
       // Para a leitura, mas mantém a câmera aberta para agilizar a próxima correção.
+      distanceRecovery.dispose();
       stopLoops();
       clearOverlay();
       setCameraPanelVisible(false);
@@ -5363,4 +5406,122 @@ function reviewOpticalMark(number,letter) {
   if(ordered.length===1)state.answers[String(number)]=ordered[0];else delete state.answers[String(number)];
   updateRenderedAnswers();
   correctProof();
+}
+
+
+// Experimental distance recovery, independent of the normal real-time gate.
+function distanceRecoveryCropPlan(w,h) {
+  if (!Number.isFinite(w)||!Number.isFinite(h)||w<160||h<160) return [];
+  const plan=[];
+  function add(scale,cx,cy) {
+    const width=Math.max(160,Math.min(w,Math.round(w*scale)));
+    const height=Math.max(160,Math.min(h,Math.round(h*scale)));
+    const x=Math.max(0,Math.min(w-width,Math.round(w*cx-width/2)));
+    const y=Math.max(0,Math.min(h-height,Math.round(h*cy-height/2)));
+    if(!plan.some(p=>p.x===x&&p.y===y&&p.width===width&&p.height===height))
+      plan.push({x,y,width,height});
+  }
+  add(1,.5,.5);
+  add(.70,.5,.5);
+  add(.48,.5,.5);
+  add(.34,.5,.5);
+  for(const [x,y] of [[.28,.5],[.72,.5],[.5,.28],[.5,.72],[.28,.28],[.72,.28],[.28,.72],[.72,.72]]) add(.56,x,y);
+  return plan;
+}
+
+function distanceRecoverySourcePixels(corners,n) {
+  if(!Array.isArray(corners)||corners.length!==4||!Number.isInteger(n)||n<1||n>100) return false;
+  const d=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
+  const w=Math.min(d(corners[0],corners[1]),d(corners[3],corners[2]));
+  const h=Math.min(d(corners[0],corners[3]),d(corners[1],corners[2]));
+  // Real source pixels, before warp: avoid claiming information from interpolation.
+  return w>=120 && h/(15.776+17.443*n)*10.204>=8 && w/133.858*10.204>=8;
+}
+
+function distanceRecoverySignature(result) {
+  return result.rows.map(row=>row.status+":"+row.markedIndices.slice().sort((a,b)=>a-b).join(",")).join("|");
+}
+
+function distanceRecoveryConsensus(previous,current) {
+  if(!previous||!current||current.time-previous.time>4000||current.time<=previous.time||
+    current.mediaTime<=previous.mediaTime||current.signature!==previous.signature) return false;
+  if(previous.corners.length!==4||current.corners.length!==4) return false;
+  return current.corners.every((p,i)=>Math.hypot(p.x-previous.corners[i].x,p.y-previous.corners[i].y)<=.055);
+}
+
+function distanceRecoveryFind(source, cropCanvas, crop, questionCount) {
+  cropCanvas.width=crop.width; cropCanvas.height=crop.height;
+  const context=cropCanvas.getContext("2d",{willReadFrequently:true});
+  context.drawImage(source,crop.x,crop.y,crop.width,crop.height,0,0,crop.width,crop.height);
+  let rgba=null,gray=null,threshold=null;
+  try {
+    rgba=cv.imread(cropCanvas); gray=new cv.Mat(); threshold=new cv.Mat();
+    cv.cvtColor(rgba,gray,cv.COLOR_RGBA2GRAY);
+    // Deliberately avoid blur/closing on this path: at long distance the black
+    // squares can be just a few pixels across. Preserve the normal path as-is.
+    for(const adaptive of [false,true]) {
+      if(adaptive) cv.adaptiveThreshold(gray,threshold,255,cv.ADAPTIVE_THRESH_GAUSSIAN_C,cv.THRESH_BINARY_INV,21,5);
+      else cv.threshold(gray,threshold,0,255,cv.THRESH_BINARY_INV+cv.THRESH_OTSU);
+      const markers=findMarkersRealtime(threshold,crop.width,crop.height);
+      if(markers.length<4) continue;
+      const choice=pickCornerMarkers(markers,crop.width,crop.height);
+      if(!choice.ok||!distanceRecoverySourcePixels(choice.corners,questionCount)) continue;
+      const result=detectCardAnswersFromCanvasWithCorners(cropCanvas,questionCount,choice.corners);
+      if(!result||!isUsableFocus(result.focusScore,result.diagnostics?.grid,questionCount)) continue;
+      // Reject false rectangles through the same geometry, marker, ring,
+      // orientation and focus checks used by the current production reader.
+      if(result.rows.length!==questionCount||!result.diagnostics?.warpValidation?.ok) continue;
+      const fullCorners=result.corners.map(p=>({x:(p.x+crop.x)/source.width,y:(p.y+crop.y)/source.height}));
+      return {...result,ok:true,fullCorners,diagnostics:{...result.diagnostics,distanceRecovery:true}};
+    }
+    return null;
+  } finally {
+    threshold?.delete();gray?.delete();rgba?.delete();
+  }
+}
+
+function createDistanceRecoverySession(video) {
+  let source=null,cropCanvas=null,previous=null,cursor=0,lastAttempt=-Infinity,lastMediaTime=-Infinity,preferred=null;
+  return {
+    attempt(timestamp,questionCount) {
+      const mediaTime=Number(video.currentTime);
+      if(timestamp-lastAttempt<850||!Number.isFinite(mediaTime)||mediaTime<=lastMediaTime||
+        video.readyState<2||!video.videoWidth||!video.videoHeight) return {status:"skip"};
+      lastAttempt=timestamp; lastMediaTime=mediaTime;
+      if(!source){source=document.createElement("canvas");cropCanvas=document.createElement("canvas");}
+      const scale=Math.min(1,2200/Math.max(video.videoWidth,video.videoHeight));
+      source.width=Math.round(video.videoWidth*scale);source.height=Math.round(video.videoHeight*scale);
+      const context=source.getContext("2d",{willReadFrequently:true});
+      context.drawImage(video,0,0,source.width,source.height);
+      const plan=distanceRecoveryCropPlan(source.width,source.height);
+      if(!plan.length) return {status:"miss"};
+      // At most two crops per attempt. On the second frame prefer the last
+      // successful crop, then resume the scan if the user moved the camera.
+      const indices=[];
+      if(preferred!==null&&preferred<plan.length) indices.push(preferred);
+      while(indices.length<Math.min(2,plan.length)) {
+        const index=cursor++%plan.length;
+        if(!indices.includes(index)) indices.push(index);
+      }
+      for(const index of indices) {
+        const result=distanceRecoveryFind(source,cropCanvas,plan[index],questionCount);
+        if(!result) continue;
+        preferred=index;
+        const current={signature:distanceRecoverySignature(result),time:timestamp,mediaTime,corners:result.fullCorners};
+        const agreed=distanceRecoveryConsensus(previous,current);
+        previous=current;
+        if(agreed) return {status:"confirmed",result};
+        return {status:"pending",result};
+      }
+      previous=null;preferred=null;
+      return {status:"miss"};
+    },
+    reset(){previous=null;preferred=null;},
+    dispose(){if(source)source.width=source.height=1;if(cropCanvas)cropCanvas.width=cropCanvas.height=1;source=null;cropCanvas=null;previous=null;preferred=null;}
+  };
+}
+
+function showDistanceRecoveryOverlay(result) {
+  if(!processingCanvas.width||!processingCanvas.height) return;
+  drawOverlay(result.fullCorners.map(p=>({x:p.x*processingCanvas.width,y:p.y*processingCanvas.height})));
 }
